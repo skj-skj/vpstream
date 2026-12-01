@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.22.2 (2026-12-01)
+
+### Bug Fixes
+
+- IPhone call sound: taps start the others' sound, the mic and camera are asked for together
+  ([#41](https://github.com/skj-skj/vpstream/pull/41),
+  [`ff20f86`](https://github.com/skj-skj/vpstream/commit/ff20f86481072115367e42b32267de6a4ce50ea5))
+
+
 ## v0.22.1 (2026-11-28)
 
 ### Bug Fixes
