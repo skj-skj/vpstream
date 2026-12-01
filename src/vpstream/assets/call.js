@@ -46,6 +46,7 @@
   var MAX_SDP = 12000;
   var KEY = "vpstream-call";  // this tab's place in the call, for the page loaded next
   var AGAIN_MS = 60000;  // ...if it loads this soon
+  var ENDED_MS = 1500;  // a mic that stopped is asked for again after this
 
   function nothing() {}
 
@@ -176,6 +177,24 @@
       return list && list.length ? list[0] : null;
     }
 
+    function live(track) { return !!(track && track.readyState !== "ended"); }
+
+    function stopAll(stream) { stream.getTracks().forEach(function (t) { t.stop(); }); }
+
+    // The mic in use, on or muted as `mic` says. One that stops (iOS gives it to another
+    // app, a call, Bluetooth) is asked for again once, a moment later (see micAgain).
+    function setAudio(track) {
+      if (audio && audio !== track) { audio.onended = null; audio.stop(); }
+      audio = track;
+      if (!track) { return; }
+      track.enabled = mic;
+      track.onended = function () {
+        window.setTimeout(function () {
+          if (audio === track && inCall) { micAgain(true); }
+        }, ENDED_MS);
+      };
+    }
+
     function setVideo(track) {
       if (video && video !== track) { video.stop(); }
       video = track;
@@ -194,11 +213,10 @@
           return done();
         }
         media().getUserMedia(asks[i]).then(function (stream) {
-          audio = first(stream, "audio");
+          setAudio(first(stream, "audio"));
           setVideo(first(stream, "video"));
           if (!video) { cam = false; }
           if (!audio) { mic = false; }
-          if (audio) { audio.enabled = mic; }
           countCameras();
           done();
         }, function () { next(i + 1); });
@@ -215,54 +233,83 @@
       }, nothing);
     }
 
-    // The camera (facing as `facing` says) in place of this page's video, while in the
-    // call: `then` after it is, `failed` when the browser gives none.
-    function camera(then, failed) {
-      media().getUserMedia(wants(true, false)).then(function (stream) {
-        if (!inCall) { first(stream, "video").stop(); return; }
-        setVideo(first(stream, "video"));
-        then();
-        steerAll();
-        hooks.changed();
-      }, failed);
-    }
-
-    // The mic asked for again, on a tap of Mic while this page has none: the one asked for
-    // on joining may have been refused then, or been taken since by another app (iOS).
-    // A refusal now says why (NotAllowedError, NotReadableError...). An answer that comes
-    // after this page has left the call it was asked in is let go.
-    var askingMic = false;
+    // The camera (as `facing` says), the mic, or both asked for again while in the call:
+    // `then(audio, video)` with what came, `failed(error)` when the browser gives none. On
+    // an iPhone a new ask can switch off a track this page has from an earlier one, so a
+    // live camera or mic is asked for with it, as it was; refused together, what was
+    // wanted is asked for alone. One ask at a time; an answer that comes after this page
+    // has left the call it was asked in is let go.
+    var asking = false;
     var stay = 0;  // one more each time this page leaves a call
-    function micAgain() {
-      if (askingMic) { return; }
-      askingMic = true;
+    function reask(wantVideo, wantAudio, then, failed) {
+      if (asking) { return; }
+      asking = true;
       var asked = stay;
-      media().getUserMedia(wants(false, true)).then(function (stream) {
-        var track = first(stream, "audio");
-        if (asked !== stay) { if (track) { track.stop(); } return; }
-        askingMic = false;
-        if (!inCall || !track) {
-          if (track) { track.stop(); }
-          if (inCall) { hooks.said("No mic can be used here."); }
-          return;
-        }
-        if (audio) { audio.stop(); }
-        audio = track;
-        mic = true;
+      var withVideo = wantVideo || live(video), withAudio = wantAudio || live(audio);
+      function got(stream) {
+        if (asked !== stay) { stopAll(stream); return; }
+        asking = false;
+        if (!inCall) { stopAll(stream); return; }
+        var a = first(stream, "audio"), v = first(stream, "video");
+        if (a) { setAudio(a); }
+        if (v) { setVideo(v); }
+        then(a, v);
         steerAll();
-        tellSoon();
         hooks.changed();
-      }, function (e) {
+      }
+      function refused(e) {
         if (asked !== stay) { return; }
-        askingMic = false;
-        var why = e && e.name && e.name !== "Error" ? " (" + e.name + ")" : "";
-        if (inCall) { hooks.said("No mic can be used here" + why + "."); }
+        asking = false;
+        if (inCall) { failed(e); }
+      }
+      media().getUserMedia(wants(withVideo, withAudio)).then(got, function (e) {
+        if (withVideo === wantVideo && withAudio === wantAudio) { return refused(e); }
+        if (asked === stay) { media().getUserMedia(wants(wantVideo, wantAudio)).then(got, refused); }
       });
     }
 
+    // The camera, on a tap of Camera or flip.
+    function camera(then, failed) { reask(true, false, then, failed); }
+
+    // The mic asked for again: on a tap of Mic while this page has none (the one asked
+    // for on joining may have been refused then, or been taken since by another app), or
+    // by itself, `again`, when the one in use stopped: then it stays on or muted as it
+    // was, and if none comes it is off until Mic is tapped. A refusal says why
+    // (NotAllowedError, NotReadableError...).
+    function micAgain(again) {
+      function none(why) {
+        noMic(!again ? "No mic can be used here" + why + "." : mic ? "Your mic stopped. Tap Mic to try again." : "");
+      }
+      reask(false, true, function (track) {
+        if (!track) { return none(""); }
+        if (!again) { mic = true; track.enabled = true; tellSoon(); }
+      }, function (e) {
+        none(e && e.name && e.name !== "Error" ? " (" + e.name + ")" : "");
+      });
+    }
+
+    // No mic now: off, as the others are told, and `text` said if any.
+    function noMic(text) {
+      setAudio(null);
+      mic = false;
+      if (text) { hooks.said(text); }
+      steerAll();
+      tellSoon();
+      hooks.changed();
+    }
+
+    // On a tap anywhere: the others' sound plays, where the browser stopped it (a phone
+    // call) or never let it start (iOS plays a page's sound only after a tap on it).
+    function wake() { for (var p in peers) { play(peers[p].sound); } }
+
+    function play(el) {
+      if (!el.srcObject || !el.paused) { return; }
+      var playing = el.play && el.play();
+      if (playing && playing["catch"]) { playing["catch"](nothing); }
+    }
+
     function stopMedia() {
-      if (audio) { audio.stop(); }
-      audio = null;
+      setAudio(null);
       setVideo(null);
     }
 
@@ -349,8 +396,7 @@
         var one = new window.MediaStream([event.track]);
         if (event.track.kind === "audio") {
           peer.sound.srcObject = one;
-          var playing = peer.sound.play && peer.sound.play();
-          if (playing && playing["catch"]) { playing["catch"](nothing); }
+          play(peer.sound);  // refused (no tap yet, on iOS): the next tap plays it
         } else {
           peer.stream = one;
         }
@@ -474,7 +520,7 @@
     // Out of the call, here: every connection closed, the camera and the mic let go.
     function leaveHere() {
       stay += 1;
-      askingMic = false;
+      asking = false;
       for (var p in peers) { drop(p); }
       stopMedia();
       inCall = false;
@@ -591,6 +637,13 @@
       } catch (e) { /* it leaves when quiet */ }
     }
 
+    // Every tap anywhere wakes the others' sound (see wake).
+    if (document.addEventListener) {
+      ["pointerdown", "touchend", "keydown"].forEach(function (type) {
+        document.addEventListener(type, wake, { capture: true, passive: true });
+      });
+    }
+
     if (window.addEventListener) {
       window.addEventListener("pagehide", function () {
         if (inCall) { remember(); goodbye(); }
@@ -626,14 +679,8 @@
         if (audio && audio.readyState === "ended") {
           // Taken by another app while on: this tap mutes it (as it shows on); the next
           // one asks for the mic again.
-          audio = null;
-          if (mic) {
-            mic = false;
-            steerAll();
-            tellSoon();
-            hooks.changed();
-            return;
-          }
+          if (mic) { return noMic(""); }
+          setAudio(null);
         }
         if (!audio) {
           if (inCall) { micAgain(); } else { hooks.said("No mic can be used here."); }
