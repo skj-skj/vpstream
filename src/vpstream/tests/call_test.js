@@ -21,6 +21,7 @@ class MediaStream {
   constructor(tracks) { this.tracks = tracks || []; }
   getAudioTracks() { return this.tracks.filter((t) => t.kind === "audio"); }
   getVideoTracks() { return this.tracks.filter((t) => t.kind === "video"); }
+  getTracks() { return this.tracks.slice(); }
 }
 
 class Sender {
@@ -221,7 +222,21 @@ function browser(name, d, options) {
     }
   }
   const audioBox = { kids: [], appendChild(el) { this.kids.push(el); el.parentNode = this; }, removeChild(el) { this.kids = this.kids.filter((k) => k !== el); } };
-  const document = { createElement: (tag) => ({ tag, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, play: () => Promise.resolve() }) };
+  // An <audio> plays when the page has had a tap (`o.tapFirst`: as on iOS, not before).
+  let tapped = false;
+  const document = {
+    listeners: {},
+    addEventListener(type, fn, opts) { (this.listeners[type] = this.listeners[type] || []).push({ fn, opts }); },
+    createElement: (tag) => ({ tag, attrs: {}, paused: true, plays: 0, setAttribute(k, v) { this.attrs[k] = v; },
+      play() {
+        this.plays += 1;
+        if (o.tapFirst && !tapped) { return Promise.reject(new Error("NotAllowedError")); }
+        this.paused = false;
+        return Promise.resolve();
+      } }),
+  };
+  // A tap anywhere on the page.
+  const tap = (type) => { tapped = true; (document.listeners[type || "touchend"] || []).forEach((l) => l.fn()); };
   const context = { window, document, XMLHttpRequest, JSON, Math, Object, Array, String, Number, Error, Promise,
     Date: { now: () => 1e12 + now }, isFinite, Infinity, NaN, console };
   window.window = window;
@@ -230,7 +245,8 @@ function browser(name, d, options) {
   const call = window.VpCall("/aaa/1/call", name, { said: (t) => said.push(t), name: () => d.names[name] || "", audioBox });
   // Whatever the daemon says of the call now, as the next wait or report would bring it.
   const poll = () => call.update(d.state(name));
-  return { call, world, asked, tracks, posts, fetches, said, tick, poll, audioBox, window, session, pc: () => world.pcs[world.pcs.length - 1] };
+  return { call, world, asked, tracks, posts, fetches, said, tick, poll, audioBox, window, session, tap,
+    pc: () => world.pcs[world.pcs.length - 1] };
 }
 
 const posted = (b, what) => b.posts.map((x) => x.body).filter((body) => body.do === what);
@@ -525,21 +541,25 @@ const { check, finish } = runner();
     ok(!a.tracks.some((t) => t.kind === "audio"), "joined with the camera alone");
     const asks = a.asked.length;
     a.call.toggleMic(); await settle();
-    eq(a.asked.length, asks + 1, "asked once more, on the tap");
-    eq(a.asked[a.asked.length - 1].video, false, "the mic alone");
+    eq(a.asked.length, asks + 2, "asked twice more, on the tap");
+    ok(a.asked[asks].video && a.asked[asks].audio, "with the camera first: on an iPhone the mic alone can switch it off");
+    eq(a.asked[asks + 1].video, false, "then the mic alone");
     eq(a.said.pop(), "No mic can be used here (NotAllowedError).");
     eq(a.call.mic(), false);
+    const camera = a.tracks.find((t) => t.kind === "video");
     options.refuse = [];  // allowed in the settings, or let go by the other app
     a.call.toggleMic(); await settle();
     const mic = a.tracks.find((t) => t.kind === "audio");
     ok(mic && mic.enabled, "a mic, on");
     eq(a.call.mic(), true);
     eq(sender(a, "audio").track, mic, "sent to the other page");
+    const cameraNow = a.tracks.filter((t) => t.kind === "video").pop();
+    ok(camera.stopped && !cameraNow.stopped && a.call.cam(), "the camera asked with it, in place of the old");
     a.tick(300); await settle();
     eq(d.members[0].mic, true, "told the daemon");
     a.call.toggleMic();
     eq([a.call.mic(), mic.enabled], [false, false], "a tap now mutes it, as ever");
-    eq(a.asked.length, asks + 2);
+    eq(a.asked.length, asks + 3);
   });
 
   await check("a mic taken while on: Mic mutes it first; an answer after End is let go", async () => {
@@ -649,6 +669,99 @@ const { check, finish } = runner();
     ok(!/2001:db8::2/.test(sent) && /2001:db8::1/.test(sent), "an IPv6 host address went, the last: one was enough");
     ok(/192\.168\.1\.5 50000 typ host/.test(sent) && /typ srflx/.test(sent), "the rest stay");
     eq(sent.slice(-2), "\r\n");
+  });
+
+  await check("iOS: the others' sound that could not start plays on the next tap", async () => {
+    const { a } = await pair({ tapFirst: true });
+    const sound = a.audioBox.kids[0];
+    ok(sound.srcObject && sound.paused, "refused before any tap");
+    a.tap("pointerdown");
+    eq([sound.paused, sound.plays], [false, 2], "played on the tap");
+    a.tap();
+    eq(sound.plays, 2, "a playing sound is left alone");
+    sound.paused = true;  // a phone call stopped it
+    a.tap("keydown");
+    eq([sound.paused, sound.plays], [false, 3], "played again");
+  });
+
+  await check("iOS: Camera and flip ask for the mic too, so the mic is not switched off", async () => {
+    const options = {};
+    const { a } = await pair(options);
+    a.call.toggleCam();
+    const mic = a.tracks.find((t) => t.kind === "audio");
+    a.call.toggleCam(); await settle();
+    ok(a.asked[a.asked.length - 1].audio, "the mic with the camera");
+    const fresh = a.tracks.filter((t) => t.kind === "audio").pop();
+    ok(fresh !== mic && mic.stopped && !fresh.stopped, "the new mic in place of the old");
+    eq([fresh.enabled, a.call.mic()], [false, false], "still muted");
+    eq(sender(a, "audio").track, fresh);
+    options.refuse = ["audio"];  // the mic with it refused: the camera alone
+    a.call.flip(); await settle();
+    eq([a.asked[a.asked.length - 1].audio, a.call.cam()], [false, true]);
+    eq(sender(a, "audio").track, fresh, "the mic it had stays");
+  });
+
+  await check("iOS: a mic that stops is asked for again by itself, as it was", async () => {
+    const { a } = await pair();
+    a.call.toggleMic();
+    const mic = a.tracks.find((t) => t.kind === "audio");
+    mic.readyState = "ended";
+    mic.onended();
+    const asks = a.asked.length;
+    a.tick(1500); await settle();
+    eq(a.asked.length, asks + 1);
+    const fresh = a.tracks.filter((t) => t.kind === "audio").pop();
+    eq([fresh.enabled, a.call.mic(), sender(a, "audio").track], [true, true, fresh], "on, as it was");
+    a.call.toggleMic();
+    fresh.onended();
+    a.call.end();
+    a.tick(1500); await settle();
+    eq(a.asked.length, asks + 1, "not after End");
+  });
+
+  await check("iOS: a mic that stops and cannot be had again is off, and it says so", async () => {
+    const options = {};
+    const { d, a } = await pair(options);
+    a.call.toggleMic();
+    const mic = a.tracks.find((t) => t.kind === "audio");
+    mic.readyState = "ended";
+    options.refuse = ["audio"];  // a phone call has it
+    mic.onended();
+    a.tick(1500); await settle();
+    eq(a.said.pop(), "Your mic stopped. Tap Mic to try again.");
+    eq([a.call.mic(), sender(a, "audio").track], [false, null]);
+    ok(a.call.cam(), "the camera goes on");
+    a.tick(300); await settle();
+    eq(d.members[0].mic, false, "told the daemon");
+    options.refuse = [];
+    a.call.toggleMic(); await settle();
+    eq(a.call.mic(), true, "Mic gets it back");
+    // A muted mic that stops and cannot be had again: off without a word.
+    a.call.toggleMic();
+    const muted = a.tracks.filter((t) => t.kind === "audio").pop();
+    const said = a.said.length;
+    options.refuse = ["audio"];
+    muted.readyState = "ended"; muted.onended();
+    a.tick(1500); await settle();
+    eq([a.said.length, a.call.mic()], [said, false]);
+  });
+
+  await check("a camera answer that comes after End and a new Call is let go", async () => {
+    const { a } = await pair();
+    a.call.toggleCam();
+    let answer;
+    const m = a.window.navigator.mediaDevices, real = m.getUserMedia;
+    m.getUserMedia = () => new Promise((r) => { answer = r; });
+    a.call.toggleCam();
+    m.getUserMedia = real;
+    a.call.end(); await settle();
+    a.call.start(); await settle();
+    const mine = a.tracks.filter((t) => t.kind === "video").pop();
+    const late = [new Track("video", "late camera"), new Track("audio", "late mic")];
+    answer(new MediaStream(late));
+    await settle();
+    ok(late.every((t) => t.stopped), "let go");
+    eq(a.call.tiles().pop().stream.tracks[0], mine, "the new call keeps its own camera");
   });
 
   finish();
