@@ -18,7 +18,7 @@ import tarfile
 import tempfile
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -233,7 +233,17 @@ def apt_removals(runner: Runner, packages: Sequence[str]) -> list[str]:
     res = runner.run(["apt-get", "-s", "remove", *packages], timeout=120)
     if res.returncode != 0:
         raise SetupError(f"apt-get cannot remove {' '.join(packages)}: {tail(res)}")
-    return [line.split()[1] for line in res.stdout.splitlines() if line.startswith("Remv ")]
+    return _removed(res.stdout)
+
+
+def apt_unneeded(runner: Runner) -> list[str]:
+    """The packages `apt-get autoremove` would remove now (a dry run); [] if apt cannot say."""
+    res = runner.run(["apt-get", "-s", "autoremove"], timeout=120)
+    return _removed(res.stdout) if res.returncode == 0 else []
+
+
+def _removed(dry_run: str) -> list[str]:
+    return [line.split()[1] for line in dry_run.splitlines() if line.startswith("Remv ")]
 
 
 # --- the install itself
@@ -245,6 +255,7 @@ class Setup(Installer):
     system: str | None = None  # sys.platform, platform.machine() and the C library,
     machine: str | None = None  # given by tests
     libc: str | None = None
+    left_behind: list[str] = field(default_factory=list)  # set by _uninstall
 
     def _arch(self) -> str:
         if not (self.system or sys.platform).startswith("linux"):
@@ -455,8 +466,11 @@ class Setup(Installer):
 
     def _uninstall(self, old: Sequence[Existing], removals: Sequence[str]) -> None:
         if removals:
+            before = set(apt_unneeded(self.runner))
             self.progress(f"uninstalling apt packages: {', '.join(removals)}")
             self._root(*APT_GET, "remove", "-y", *removals, what="removing the old ffmpeg")
+            # The old ffmpeg's libraries stay; apt removes them only on request.
+            self.left_behind = [p for p in apt_unneeded(self.runner) if p not in before]
         for name in dict.fromkeys(e.package for e in old if e.owner == "snap"):
             self.progress(f"uninstalling snap {name}")
             self._root("snap", "remove", name, what="removing the old ffmpeg")
@@ -471,6 +485,13 @@ class Setup(Installer):
                     f"note: `{prog}` on PATH is {found or 'missing'}; put {self.layout.bin_dir} "
                     f"first on PATH, or run {self.layout.bin_dir / prog}"
                 )
+        if self.left_behind:
+            root = self.is_root if self.is_root is not None else os.geteuid() == 0
+            sudo = "" if root else "sudo "
+            lines.append(
+                f"note: the old ffmpeg left {len(self.left_behind)} packages that nothing "
+                f"needs now (its libraries); free the space with `{sudo}apt autoremove`"
+            )
         lines.append("Open a new shell (or run `hash -r`) so it finds the new ffmpeg.")
         return "\n".join(lines)
 
