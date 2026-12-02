@@ -172,6 +172,7 @@ function browser(name, d, options) {
       return Promise.resolve({});
     },
     navigator: {
+      userAgent: o.iphone ? "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)" : "Mozilla/5.0 (Linux; Android 15)",
       mediaDevices: {
         getUserMedia(c) {
           asked.push(c);
@@ -744,6 +745,26 @@ const { check, finish } = runner();
     muted.readyState = "ended"; muted.onended();
     a.tick(1500); await settle();
     eq([a.said.length, a.call.mic()], [said, false]);
+  });
+
+  await check("iOS: a muted mic is let go (iOS turns the film down while a page has one)", async () => {
+    const { a } = await pair({ iphone: true });
+    const first = a.tracks.find((t) => t.kind === "audio");
+    ok(a.asked[0].audio && first.stopped, "asked for on joining, then let go: muted");
+    eq([a.call.mic(), sender(a, "audio").track], [false, null]);
+    const camera = a.tracks.find((t) => t.kind === "video");
+    a.call.toggleMic(); await settle();
+    const mic = a.tracks.filter((t) => t.kind === "audio").pop();
+    ok(!mic.stopped && mic.enabled && a.call.mic(), "Mic asks for it again, on");
+    eq(sender(a, "audio").track, mic, "sent");
+    ok(camera.stopped && a.call.cam(), "the camera asked with it, as on an iPhone it must be");
+    a.call.toggleMic();
+    ok(mic.stopped && !a.call.mic(), "muted: let go again");
+    eq(sender(a, "audio").track, null);
+    const { a: android } = await pair();
+    android.call.toggleMic(); android.call.toggleMic();
+    const kept = android.tracks.find((t) => t.kind === "audio");
+    ok(!kept.stopped && !kept.enabled, "elsewhere a muted mic is kept, switched off");
   });
 
   await check("a camera answer that comes after End and a new Call is let go", async () => {

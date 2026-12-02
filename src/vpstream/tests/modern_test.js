@@ -411,8 +411,8 @@ const shows = (page, id) => !page.$(id).hidden;
 
 // Rung by Asha (Ravi in too), it presses Join: the post that starts it is answered with
 // the call, this page in it as `me`.
-async function joinedCall(others) {
-  const page = loadCall();
+async function joinedCall(others, options) {
+  const page = loadCall(options);
   page.tick(1);
   const members = others || [person("asha", "Asha"), person("ravi", "Ravi", { mic: true, cam: false })];
   hear(page, callState({ id: "1", v: 2, by: "Asha", starter: "asha", members, ring: true }));
@@ -1119,6 +1119,27 @@ const { check, finish } = runner();
     const start = open(posts(page)).pop();
     eq([start.body.do, start.body.mic, start.body.cam], ["start", false, true]);
     eq(start.headers["X-Vpstream-Player"], "1");
+  });
+
+  await check("an iPhone in a call: Full screen turns the page, as the system's player would hide the tiles", async () => {
+    const { page, x } = await joinedCall(null, { full: "iphone" });
+    await settle();
+    page.hls().emit("manifest");
+    page.video.ready(600, 0);
+    page.window.innerWidth = 400; page.window.innerHeight = 900;  // upright
+    page.window.listeners.resize.forEach((fn) => fn());
+    press(page, "full");
+    ok(!page.video.webkitDisplayingFullscreen, "not the system's player");
+    ok(bodyHas(page, "turned"), "the page turned to the wide video");
+    ok(tiles(page).length > 0, "the tiles show");
+    press(page, "full");
+    ok(!bodyHas(page, "turned"), "and back");
+    page.window.innerWidth = 900; page.window.innerHeight = 400;  // on its side: as big as it gets
+    page.window.listeners.resize.forEach((fn) => fn());
+    press(page, "full");
+    ok(!bodyHas(page, "turned") && !page.video.webkitDisplayingFullscreen);
+    eq(text(page.$("note")), "In a call the video stays on the page, with the tiles.");
+    void x;
   });
 
   await check("in the call: End, Mic, Camera and Zen; the others' tiles first, then yours", async () => {

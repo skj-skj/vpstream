@@ -12,7 +12,8 @@
 // the controls. The bar is dragged to seek. One sheet has the audio, the subtitles and their
 // size. Full screen is the whole page where the browser can (Android, iPad, a computer); an
 // iPhone can only show the video itself full screen, in its own player, where the soft
-// subtitles go along as a track. Full screen turns the screen to the video's shape where the
+// subtitles go along as a track (in a call it turns the page instead: that player would
+// hide the tiles). Full screen turns the screen to the video's shape where the
 // browser lets a page lock it; the rotate button turns it the other way, or, where it
 // cannot be locked (an iPhone), turns the page on the screen.
 //
@@ -668,6 +669,11 @@
           hintHere("Full screen is not allowed here.");
         });
       }
+    } else if (videoFull() && call && call.inCall()) {
+      // An iPhone in a call: its own player would hide the tiles, so the page is turned
+      // to the video's shape instead (as rotate does), or back.
+      if (turned || wideVideo() !== wideScreen()) { turn(!turned); return; }
+      hintHere("In a call the video stays on the page, with the tiles.");
     } else if (videoFull()) {
       if (video.readyState < 1) { hintHere("Full screen works once the video has loaded."); return; }
       nativeSubs(true);

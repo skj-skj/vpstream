@@ -50,6 +50,14 @@
 
   function nothing() {}
 
+  // An iPhone or an iPad. While a page there has a mic, even a muted one, iOS treats the
+  // sound as a phone call's and turns the film down; so there a muted mic is let go, and
+  // asked for again when Mic is tapped.
+  function apple() {
+    var n = window.navigator || {};
+    return /iP(hone|ad|od)/.test(n.userAgent || "") || (n.platform === "MacIntel" && n.maxTouchPoints > 1);
+  }
+
   // Whether this browser can be in a call: a secure page (HTTPS) with a camera API.
   function possible() {
     var nav = window.navigator;
@@ -217,6 +225,7 @@
           setVideo(first(stream, "video"));
           if (!video) { cam = false; }
           if (!audio) { mic = false; }
+          if (!mic && apple()) { setAudio(null); }  // asked once, so Mic needs no prompt
           countCameras();
           done();
         }, function () { next(i + 1); });
@@ -688,6 +697,7 @@
         }
         mic = !mic;
         audio.enabled = mic;
+        if (!mic && apple()) { setAudio(null); steerAll(); }
         tellSoon();
         hooks.changed();
       },
