@@ -187,10 +187,12 @@ class HostRunner(SystemRunner):
         self.path = list(path)
         self.tools = set(tools)
         self.calls: list[list[str]] = []
-        self.answers: dict[tuple[str, ...], Result] = {}
+        self.answers: dict[tuple[str, ...], list[Result]] = {}
 
-    def on(self, *prefix: str, returncode: int = 0, stdout: str = "") -> None:
-        self.answers[prefix] = Result(returncode, stdout, "")
+    def on(self, *prefix: str, returncode: int = 0, stdout: str | Sequence[str] = "") -> None:
+        """Answer commands starting with `prefix`; a list of stdouts answers one per call."""
+        outs = [stdout] if isinstance(stdout, str) else list(stdout)
+        self.answers[prefix] = [Result(returncode, out, "") for out in outs]
 
     def which(self, name: str) -> str | None:
         if name in FAKED or name == "sudo":
@@ -209,7 +211,8 @@ class HostRunner(SystemRunner):
         if core[0] in FAKED:
             for prefix in sorted(self.answers, key=len, reverse=True):
                 if tuple(core[: len(prefix)]) == prefix:
-                    return self.answers[prefix]
+                    queue = self.answers[prefix]
+                    return queue.pop(0) if len(queue) > 1 else queue[0]
             return Result(0, "", "")
         return super().run(core, timeout=timeout)
 
@@ -343,6 +346,24 @@ def test_existing_apt_ffmpeg_is_uninstalled_after_a_yes(env: Env) -> None:
     assert "apt would also remove some-app" in question
     assert env.system_calls("remove")[-1] == [*fi.APT_GET, "remove", "-y", "ffmpeg", "some-app"]
     assert env.installed_version() == f"{V9}-20261109"
+
+
+def test_the_old_ffmpegs_leftover_packages_point_to_autoremove(env: Env) -> None:
+    _apt_ffmpeg(env)
+    env.runner.tools.add("sudo")
+    before = "Remv old-thing [1]\n"
+    after = before + "Remv libavcodec60 [7:6.1.1]\nRemv libx264-164 [2:0.164]\n"
+    env.runner.on("apt-get", "-s", "autoremove", stdout=[before, after])
+    report = env.run(is_root=False)
+    assert "left 2 packages that nothing needs now" in report  # not old-thing
+    assert "`sudo apt autoremove`" in report
+    assert not [c for c in env.system_calls("autoremove") if "-s" not in c]  # only suggested
+
+
+def test_no_autoremove_note_when_nothing_is_left(env: Env) -> None:
+    _apt_ffmpeg(env)
+    env.runner.on("apt-get", "-s", "autoremove", stdout="Remv old-thing [1]\n")
+    assert "apt autoremove" not in env.run()
 
 
 def test_no_cancels_and_changes_nothing(env: Env) -> None:
