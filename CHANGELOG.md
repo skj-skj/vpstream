@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.22.3 (2026-12-02)
+
+### Bug Fixes
+
+- Install ffmpeg suggests apt autoremove for the old ffmpeg's leftover libraries
+  ([#42](https://github.com/skj-skj/vpstream/pull/42),
+  [`62393bc`](https://github.com/skj-skj/vpstream/commit/62393bc4cc9b705a5f20c0b80fb547f2047fac62))
+
+
 ## v0.22.2 (2026-12-01)
 
 ### Bug Fixes
