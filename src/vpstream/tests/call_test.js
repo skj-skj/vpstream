@@ -172,7 +172,11 @@ function browser(name, d, options) {
       return Promise.resolve({});
     },
     navigator: {
-      userAgent: o.iphone ? "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)" : "Mozilla/5.0 (Linux; Android 15)",
+      userAgent: o.iphone ? "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)"
+        : o.ipad ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" : "Mozilla/5.0 (Linux; Android 15)",
+      platform: o.ipad ? "MacIntel" : "Linux armv8l",
+      maxTouchPoints: o.ipad ? 5 : 0,
+      audioSession: o.iphone || o.ipad ? { type: "auto" } : undefined,
       mediaDevices: {
         getUserMedia(c) {
           asked.push(c);
@@ -686,15 +690,16 @@ const { check, finish } = runner();
   });
 
   await check("iOS: Camera and flip ask for the mic too, so the mic is not switched off", async () => {
-    const options = {};
+    const options = { iphone: true };
     const { a } = await pair(options);
+    a.call.toggleMic(); await settle();  // on: a muted one is not kept on iOS
     a.call.toggleCam();
     const mic = a.tracks.find((t) => t.kind === "audio");
     a.call.toggleCam(); await settle();
     ok(a.asked[a.asked.length - 1].audio, "the mic with the camera");
     const fresh = a.tracks.filter((t) => t.kind === "audio").pop();
     ok(fresh !== mic && mic.stopped && !fresh.stopped, "the new mic in place of the old");
-    eq([fresh.enabled, a.call.mic()], [false, false], "still muted");
+    eq([fresh.enabled, a.call.mic()], [true, true], "still on");
     eq(sender(a, "audio").track, fresh);
     options.refuse = ["audio"];  // the mic with it refused: the camera alone
     a.call.flip(); await settle();
@@ -761,10 +766,37 @@ const { check, finish } = runner();
     a.call.toggleMic();
     ok(mic.stopped && !a.call.mic(), "muted: let go again");
     eq(sender(a, "audio").track, null);
+    eq(a.window.navigator.audioSession.type, "playback", "the film's sound, not a call's");
+    a.call.toggleMic(); await settle();
+    eq(a.window.navigator.audioSession.type, "auto", "set back before the mic is asked for");
+    const { a: ipad } = await pair({ ipad: true });
+    ok(ipad.tracks.find((t) => t.kind === "audio").stopped, "an iPad that says it is a Mac: the same");
     const { a: android } = await pair();
     android.call.toggleMic(); android.call.toggleMic();
     const kept = android.tracks.find((t) => t.kind === "audio");
     ok(!kept.stopped && !kept.enabled, "elsewhere a muted mic is kept, switched off");
+  });
+
+  await check("iOS: muted while the camera is asked for with the mic, the mic that comes is let go too", async () => {
+    const { a } = await pair({ iphone: true });
+    a.call.toggleMic(); await settle();
+    a.call.toggleCam(); await settle();
+    a.call.toggleCam();  // asks for the camera with the live mic
+    a.call.toggleMic();  // muted before the answer
+    await settle();
+    eq(a.tracks.filter((t) => t.kind === "audio" && !t.stopped).length, 0, "no mic held");
+    eq([a.call.mic(), a.call.cam(), sender(a, "audio").track], [false, true, null]);
+  });
+
+  await check("iOS: Mic tapped while the camera is asked for asks for the mic after it", async () => {
+    const { a } = await pair({ iphone: true });
+    a.call.toggleCam(); await settle();
+    a.call.toggleCam();  // the camera alone: no mic is held
+    a.call.toggleMic();  // before the answer
+    await settle();
+    const mic = a.tracks.filter((t) => t.kind === "audio").pop();
+    ok(mic && !mic.stopped && mic.enabled && a.call.mic(), "on");
+    eq([a.call.cam(), sender(a, "audio").track], [true, mic]);
   });
 
   await check("a camera answer that comes after End and a new Call is let go", async () => {

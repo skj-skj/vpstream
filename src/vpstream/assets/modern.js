@@ -669,13 +669,15 @@
           hintHere("Full screen is not allowed here.");
         });
       }
-    } else if (videoFull() && call && call.inCall()) {
-      // An iPhone in a call: its own player would hide the tiles, so the page is turned
-      // to the video's shape instead (as rotate does), or back.
-      if (turned || wideVideo() !== wideScreen()) { turn(!turned); return; }
-      hintHere("In a call the video stays on the page, with the tiles.");
     } else if (videoFull()) {
       if (video.readyState < 1) { hintHere("Full screen works once the video has loaded."); return; }
+      if (call && call.inCall()) {
+        // An iPhone in a call: its own player would hide the tiles, so the page is turned
+        // to the video's shape instead (as rotate does), or back.
+        if (turned || wideVideo() !== wideScreen()) { turn(!turned); return; }
+        hintHere("In a call the video stays on the page, with the tiles.");
+        return;
+      }
       nativeSubs(true);
       try { video.webkitEnterFullscreen(); } catch (e) { nativeSubs(false); hintHere("Full screen is not allowed here."); }
     }
