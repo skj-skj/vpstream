@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v0.22.4 (2026-12-03)
+
+### Bug Fixes
+
+- IPhone in a call: Full screen keeps the tiles, a muted mic is let go so the film is not turned
+  down ([#43](https://github.com/skj-skj/vpstream/pull/43),
+  [`c908f4c`](https://github.com/skj-skj/vpstream/commit/c908f4c7f786846e4f8dcd7d18ac77bd7dbb35c8))
+
+
 ## v0.22.3 (2026-12-02)
 
 ### Bug Fixes
