@@ -409,10 +409,16 @@ const posts = (page) => page.xhrs.filter((x) => x.url === "/aaa/1/call");
 const tiles = (page) => page.$("tiles").querySelectorAll(".tile");
 const shows = (page, id) => !page.$(id).hidden;
 
+// The window is this size now (the phone turned), as its resize listeners hear.
+function sized(page, w, h) {
+  page.window.innerWidth = w; page.window.innerHeight = h;
+  page.window.listeners.resize.forEach((fn) => fn());
+}
+
 // Rung by Asha (Ravi in too), it presses Join: the post that starts it is answered with
 // the call, this page in it as `me`.
-async function joinedCall(others) {
-  const page = loadCall();
+async function joinedCall(others, options) {
+  const page = loadCall(options);
   page.tick(1);
   const members = others || [person("asha", "Asha"), person("ravi", "Ravi", { mic: true, cam: false })];
   hear(page, callState({ id: "1", v: 2, by: "Asha", starter: "asha", members, ring: true }));
@@ -669,8 +675,7 @@ const { check, finish } = runner();
     iphone.tick(1000);
     tapAt(iphone, 500, 50); iphone.tick(100); tapAt(iphone, 500, 50);
     eq(iphone.video.currentTime, 290, "a double tap at the top steps back");
-    iphone.window.innerWidth = 400; iphone.window.innerHeight = 1000;  // the phone was turned
-    iphone.window.listeners.resize.forEach((fn) => fn());
+    sized(iphone, 400, 1000);  // the phone was turned
     ok(!bodyHas(iphone, "turned"), "turning the phone undoes it");
     // A lock that is refused (a browser that has the call, but not the lock) turns the page.
     const refusing = load({}, { touch: true, screen: orientationOf(true) });
@@ -1119,6 +1124,24 @@ const { check, finish } = runner();
     const start = open(posts(page)).pop();
     eq([start.body.do, start.body.mic, start.body.cam], ["start", false, true]);
     eq(start.headers["X-Vpstream-Player"], "1");
+  });
+
+  await check("an iPhone in a call: Full screen turns the page, as the system's player would hide the tiles", async () => {
+    const { page } = await joinedCall(null, { full: "iphone" });
+    await settle();
+    page.hls().emit("manifest");
+    page.video.ready(600, 0);
+    sized(page, 400, 900);  // upright
+    press(page, "full");
+    ok(!page.video.webkitDisplayingFullscreen, "not the system's player");
+    ok(bodyHas(page, "turned"), "the page turned to the wide video");
+    ok(tiles(page).length > 0, "the tiles show");
+    press(page, "full");
+    ok(!bodyHas(page, "turned"), "and back");
+    sized(page, 900, 400);  // on its side: as big as it gets
+    press(page, "full");
+    ok(!bodyHas(page, "turned") && !page.video.webkitDisplayingFullscreen);
+    eq(text(page.$("note")), "In a call the video stays on the page, with the tiles.");
   });
 
   await check("in the call: End, Mic, Camera and Zen; the others' tiles first, then yours", async () => {

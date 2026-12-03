@@ -50,6 +50,20 @@
 
   function nothing() {}
 
+  // An iPhone or an iPad (one that says it is a Mac has a touch screen).
+  function apple() {
+    var n = window.navigator || {};
+    return /iP(hone|ad|od)/.test(n.userAgent || "") || (n.platform === "MacIntel" && n.maxTouchPoints > 1);
+  }
+
+  // The kind of sound this page makes, where the browser lets a page say it (iOS 16.4+):
+  // "auto" before a mic is asked for, "playback" once none is held, as the film's own. iOS
+  // can keep the film at a call's lower level after the mic is let go unless told so.
+  function soundKind(type) {
+    var s = window.navigator && window.navigator.audioSession;
+    if (s && s.type !== type) { try { s.type = type; } catch (e) { /* kept as it was */ } }
+  }
+
   // Whether this browser can be in a call: a secure page (HTTPS) with a camera API.
   function possible() {
     var nav = window.navigator;
@@ -164,6 +178,7 @@
     // --- this page's camera and mic
 
     function wants(withVideo, withAudio) {
+      if (withAudio) { soundKind("auto"); }
       var v = false;
       if (withVideo) {
         v = { facingMode: facing };
@@ -195,6 +210,15 @@
       };
     }
 
+    // While a page on an iPhone or an iPad has a mic, even a muted one, iOS treats the
+    // sound as a phone call's and turns the film down; so there a muted mic is let go, and
+    // asked for again when Mic is tapped.
+    function letGoMuted() {
+      if (mic || !audio || !apple()) { return; }
+      setAudio(null);
+      soundKind("playback");
+    }
+
     function setVideo(track) {
       if (video && video !== track) { video.stop(); }
       video = track;
@@ -217,6 +241,7 @@
           setVideo(first(stream, "video"));
           if (!video) { cam = false; }
           if (!audio) { mic = false; }
+          letGoMuted();
           countCameras();
           done();
         }, function () { next(i + 1); });
@@ -240,6 +265,7 @@
     // wanted is asked for alone. One ask at a time; an answer that comes after this page
     // has left the call it was asked in is let go.
     var asking = false;
+    var micNext = false;  // Mic was tapped while an ask was out: the mic is asked for after it
     var stay = 0;  // one more each time this page leaves a call
     function reask(wantVideo, wantAudio, then, failed) {
       if (asking) { return; }
@@ -254,18 +280,27 @@
         if (a) { setAudio(a); }
         if (v) { setVideo(v); }
         then(a, v);
+        letGoMuted();  // muted while the ask was out
         steerAll();
         hooks.changed();
+        micLater();
       }
       function refused(e) {
         if (asked !== stay) { return; }
         asking = false;
         if (inCall) { failed(e); }
+        micLater();
       }
       media().getUserMedia(wants(withVideo, withAudio)).then(got, function (e) {
         if (withVideo === wantVideo && withAudio === wantAudio) { return refused(e); }
         if (asked === stay) { media().getUserMedia(wants(wantVideo, wantAudio)).then(got, refused); }
       });
+    }
+
+    function micLater() {
+      if (!micNext) { return; }
+      micNext = false;
+      if (inCall && !audio) { micAgain(); }
     }
 
     // The camera, on a tap of Camera or flip.
@@ -280,6 +315,7 @@
       function none(why) {
         noMic(!again ? "No mic can be used here" + why + "." : mic ? "Your mic stopped. Tap Mic to try again." : "");
       }
+      if (asking && !again) { micNext = true; return; }
       reask(false, true, function (track) {
         if (!track) { return none(""); }
         if (!again) { mic = true; track.enabled = true; tellSoon(); }
@@ -311,6 +347,7 @@
     function stopMedia() {
       setAudio(null);
       setVideo(null);
+      if (apple()) { soundKind("playback"); }
     }
 
     // --- the connections
@@ -521,6 +558,7 @@
     function leaveHere() {
       stay += 1;
       asking = false;
+      micNext = false;
       for (var p in peers) { drop(p); }
       stopMedia();
       inCall = false;
@@ -688,6 +726,8 @@
         }
         mic = !mic;
         audio.enabled = mic;
+        letGoMuted();
+        steerAll();
         tellSoon();
         hooks.changed();
       },
